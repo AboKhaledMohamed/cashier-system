@@ -1,0 +1,1056 @@
+================================================================================
+تحليل كامل لمشروع نظام الكاشير الذكي (Smart Cashier POS)
+COMPLETE REVERSE-ENGINEERING ANALYSIS — for rebuilding in C# WPF .NET Framework 4.8
+هذا الملف يشرح كل شيء عن المشروع الأصلي (React + Electron + SQLite) لإعادة بنائه بتقنية أخرى دون فقدان أي وظيفة
+================================================================================
+
+
+################################################################################
+# FILE: 00_EXECUTIVE_OVERVIEW.md
+################################################################################
+
+# 00 — Executive Overview
+
+## Purpose
+
+**نظام الكاشير الذكي (Smart Cashier / SmartPOS)** is an Arabic-language, RTL, offline-first Point-of-Sale desktop application for a small retail shop (Egyptian market, currency EGP "ج.م"). It is built with **React 18 + Vite + Tailwind (renderer)** inside **Electron 33**, with a **better-sqlite3** embedded database in the Electron main process. Packaged for Windows with electron-builder/NSIS.
+
+## Target users
+
+Small-shop owner (admin), manager, and cashiers. All UI text is Arabic; the permission model supports three roles (`admin`, `manager`, `cashier`) with ~25 granular permission flags.
+
+## Major capabilities
+
+| Area | Capability |
+|---|---|
+| POS | Barcode/name search, cart, per-item & invoice discounts, VAT (inclusive/exclusive), loyalty points earn/redeem, cash & credit (آجل) payment, partial payment, suspended invoices, receipt printing (browser `window.print()`), keyboard-driven workflow (F2/F4/F9/F10/F12) |
+| Inventory | Products (rich metadata: expiry, storage type, units, wholesale/min price), categories, stock movements ledger, manual adjustments (جرد), low-stock & expiry alerts |
+| Sales docs | Invoices with auto-numbering `F-001`, void, hard delete, return workflow (`R-001`) with partial return validation |
+| Purchases | Supplier invoices `P-001`, draft/received status, stock-in with cost update, supplier balance tracking |
+| Customers/Suppliers | CRUD, credit limits, trust levels, blacklisting, debt ledgers, collections (تحصيل) and payments (سداد) |
+| Cash register | Open/close cash sessions, expected vs. actual drawer, variance, per-session sales/expenses/collections |
+| Expenses | Categorized daily expenses linked to cash session |
+| Reports | Dashboard KPIs, sales/products/customers/suppliers/expenses/profit reports, 7-day chart, printable |
+| System | User management with RBAC, audit log, notifications, automatic + manual SQLite file backups, settings (shop, tax, loyalty, backup, receipt) |
+
+## Entry points
+
+- `electron/main.js` — Electron main: window, DB init, backup scheduler
+- `electron/preload.js` — contextBridge API `window.electronAPI` (~90 IPC methods)
+- `electron/handlers/*.js` — 17 handler modules, all business logic and SQL
+- `electron/database.js` — schema, migrations, seed, password hashing
+- `src/main.tsx` → `src/app/App.tsx` → `src/app/routes.tsx` (HashRouter, 13 routes)
+- `src/app/context/ShopContext.tsx` — central React state loading via IPC
+
+## Confidence level
+
+**High** for backend behavior: every IPC handler, the full schema, migrations, and the POS sale flow were read line-by-line. **Medium** for fine visual details of secondary pages (Customers/Suppliers/Purchases/Reports internals were scanned structurally, not line-by-line). No runtime observation was performed (Linux analysis machine, no Windows run). Details in `OPEN_QUESTIONS_AND_ASSUMPTIONS.md`.
+
+
+################################################################################
+# FILE: REVIEW_REPORT.md
+################################################################################
+
+# Phase 4 — Review Report (pre-implementation gate)
+
+## Totals
+
+- Features discovered: **49 rows** in FEATURE_TRACEABILITY.csv covering ~60 granular capabilities
+- Fully traced (line-by-line): **45** — includes every IPC handler, the whole schema/migrations, POS checkout transaction math, backup scheduler, RBAC templates
+- Partially traced: **4** (FEAT-044 segmentation, FEAT-061 session UI wiring, FEAT-072 report tab internals, plus visual details of secondary pages)
+- Unknown: see below — none blocking for backend logic; all blocking items are UI/visual/runtime
+
+## Critical unknowns / blockers
+
+1. ~~CashSessionPage routing~~ RESOLVED: cash-session open/close UI is entirely dormant — no UI invokes `cashSessions.open/close`; `/cash-session` links are dead routes. The backend is complete; the port must implement the full feature.
+2. Tax math: item-level vs invoice-level interaction and `tax_inclusive` extraction — must be pinned before porting the sale calculator.
+3. Receipt printing hardware/path — original just calls `window.print()`.
+4. No Windows machine was available for runtime observation; all evidence is static.
+
+## Data formats that must remain compatible
+
+- SQLite file `%LOCALAPPDATA%\smartpos\smartpos.db` — exact schema (17 tables, 3 views, 1 trigger), Arabic enum strings, WAL mode, `schema_version` 1–7.
+- PBKDF2-SHA512 `salt:hash` hex password format (10000 iterations) — existing passwords must keep working.
+- Backup file naming `smartpos-backup-<ISO>.db` and `backup_log` rows.
+- Human document numbering `F-`/`R-`/`P-`/`ADJ-` 3-digit sequences.
+
+## High-risk dependencies / unsupported APIs
+
+- better-sqlite3 native module → replaced by System.Data.SQLite (x86 mixed-mode, net48, Win7-compatible) — top spike item.
+- bcrypt dependency is dead weight (unused).
+- Electron/Chromium print → WPF printing rewrite.
+- No network/update/tray/hotkeys/registry usage exists — nothing else to port.
+
+## Features needing screenshots/runtime observation
+
+POS layout fidelity, receipt layout, dashboard charts, settings tabs visuals, reports tables. Recommended: run the Electron app once on Windows and capture every screen before/during implementation.
+
+## Notable behavioral findings (must reproduce or consciously fix)
+
+- Purchase delete does NOT reverse stock or supplier balance (asymmetry vs returns/void).
+- Returns reduce the original invoice `total` (affects historical sales reports).
+- Negative stock allowed.
+- Void/hard-delete audit attribution uses `'النظام'`/fallback user incorrectly.
+- Backup = raw file copy of live WAL database (torn-copy risk); restore intentionally unimplemented.
+- Permissions enforced only in UI, never in backend handlers.
+- `deleteAppDataOnUninstall: true` wipes user data silently.
+- Verbose `[DEBUG]`/`[DEBT-TEST]` console logging in production paths.
+- Repo also contains `docs.md`/`docs2.md` with design spec incl. multi-branch sync aspirations — not implemented in code; treat as reference only.
+
+## Proposed migration order
+
+Foundation (auth+shell+DB) → POS slice → Inventory → Sales docs/returns → Purchasing → Customers/credit → Cash sessions/expenses → Reports/dashboard → System/settings/backup → Packaging/compatibility matrix. Details in `12_DOTNET_MIGRATION_PLAN.md`.
+
+## Gate status
+
+**Ready to proceed to implementation** for foundation + POS, provided the user (a) confirms target .NET Framework 4.8/x86/Win7 requirement, (b) answers open questions 1–3 or accepts documented assumptions, (c) confirms SQLite library choice spike. Awaiting user direction before Phase 5/6 per skill rules.
+
+
+################################################################################
+# FILE: 01_FEATURE_INVENTORY.md
+################################################################################
+
+# 01 — Feature Inventory
+
+Evidence status: **V** = Verified (read line-by-line), **P** = Partially Verified (structure scanned), **U** = Unknown.
+
+## Authentication & users
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-001 | Login with username/password; inactive users rejected; errors in Arabic | V | `handlers/auth.js` login; `pages/LoginPage.tsx` |
+| FEAT-002 | Forced password change when `must_change_password=1` (min 6 chars, not `admin123`) | V | `LoginPage.tsx`; `auth.js forcePasswordChange` |
+| FEAT-003 | Logout with audit entry | V | `auth.js logout` |
+| FEAT-004 | User management CRUD; roles admin/manager/cashier; ~25 granular permissions; role-based default permission templates; PIN code field; cannot delete/deactivate/demote `user-admin-001`; soft delete; default password `1234` | V | `handlers/users.js`, `pages/UsersPage.tsx` |
+| FEAT-005 | Permission-based UI: sidebar filtered, route guards, per-button checks, max discount % per user | V | `Sidebar.tsx`, `PermissionRouteGuard.tsx`, `usePermissions.tsx` |
+
+## POS / sales
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-010 | POS screen: product search by name/barcode, barcode lookup, category-colored product grid, add to cart | V | `pages/POSPage.tsx`, `handlers/products.js` |
+| FEAT-011 | Cart: qty +/-, line edit, per-item discount % clamped 0–100, per-item tax calc, line totals, remove item | V | `POSPage.tsx` |
+| FEAT-012 | Invoice-level discount %; totals chain: subtotal − item discounts − invoice discount + tax − loyalty points discount | V | `POSPage.tsx` lines ~230–260 |
+| FEAT-013 | Payment methods: cash (نقدي) with change calc, credit (آجل) requiring customer, partial payment on credit | V | `POSPage.tsx`, `invoices.js` create |
+| FEAT-014 | Loyalty points: earn per pound, redeem ≥ `min_redeem_points`, value `pound_per_point` | V | `POSPage.tsx`, `invoices.js` |
+| FEAT-015 | Suspend/resume invoice (F4 suspend, F9 list) — in-memory list in POS AND DB-backed `invoices:suspend`/`resumeSuspended` | V | `POSPage.tsx`, `invoices.js` |
+| FEAT-016 | Complete sale (F10, no receipt) and complete+print (F12, `window.print()`); receipt view with shop header | V | `POSPage.tsx` |
+| FEAT-017 | Keyboard shortcuts: F2 search focus, F4 suspend, F9 suspended list, F10 checkout w/o receipt, F12 checkout+print; Ctrl+S/Ctrl+P/Escape/Enter in forms | V | `POSPage.tsx`, `hooks/useKeyboard.ts` |
+| FEAT-018 | Invoice numbering `F-001`+ from last created row | V | `invoices.js getNextNumber` |
+| FEAT-019 | Void invoice with reason: restores stock, reverses credit, adjusts session, audit | V | `invoices.js` void |
+| FEAT-020 | Hard delete invoice (admin permission `can_delete_invoices`) — no stock reversal | V | `invoices.js` delete |
+| FEAT-021 | Invoice list with filters (date range, customer, status, payment method, type), 500-row cap, items embedded | V | `invoices.js` getAll |
+
+## Returns
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-025 | Create return `R-001`+ against original invoice; per-product cumulative qty validation; reasons (عيب_مصنعي/تالف/خطأ_في_الطلب/انتهاء_صلاحية/غير_ذلك); types (استبدال/استرداد_نقدي/رصيد_للعميل); condition (سليم/تالف/منتهي) | V | `handlers/returns.js` create |
+| FEAT-026 | Restock optional per item; stock movement `مرتجع_بيع`; customer debt reduced if original was credit; cash session adjusted if cash; original invoice status → `مرتجع` and total reduced by refund | V | `returns.js` |
+| FEAT-027 | Delete return: full reversal (stock, debt, session, invoice status/total, loyalty, audit rows) | V | `returns.js` delete |
+
+## Purchases & suppliers
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-030 | Purchase invoice `P-001`+ with items, shipping cost, discount, tax; draft (مسودة) vs received (مستلم); payment status auto (غير_مدفوع/جزئي/مدفوع) | V | `handlers/purchases.js` |
+| FEAT-031 | On receive: stock-in movements `شراء`, product cost overwritten by latest unit price, expiry date updated; supplier balance += remaining | V | `purchases.js` |
+| FEAT-032 | Purchase delete — hard delete of purchase+items **without** reversing stock or supplier balance (behavioral note/risk) | V | `purchases.js` delete |
+| FEAT-033 | Supplier CRUD with duplicate name/phone checks, balance tracking, soft delete | V | `handlers/suppliers.js` |
+| FEAT-034 | Supplier payment (سداد): reduces supplier balance, updates linked purchase paid/remaining/status | V | `handlers/payments.js` |
+
+## Customers & credit
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-040 | Customer CRUD: rich address fields, national id, credit limit, trust score/level (mapped EN→AR), blacklist flag, birthdate, duplicate name/phone checks | V | `handlers/customers.js`, `pages/CustomersPage.tsx` |
+| FEAT-041 | Debtors list, per-customer debt history (credit invoices + payments) | V | `customers.js` getDebtors/getDebtHistory |
+| FEAT-042 | Debt collection (تحصيل): reduces balance, `total_paid` += amount, updates cash session if cash, audit | V | `payments.js` |
+| FEAT-043 | Credit sale side effects: balance/credit_used/total_debts += credit_amount, total_purchases/last dates updated | V | `invoices.js` create |
+| FEAT-044 | Customer segmentation component | P | `components/CustomerSegmentation.tsx` |
+
+## Inventory
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-050 | Product CRUD: barcode + alt barcode, prices (sale/wholesale/min), cost, units & conversion, product/storage types, expiry tracking, POS ordering/color, service flag; duplicate name/barcode validation | V | `handlers/products.js` |
+| FEAT-051 | Soft delete products; blocked-from-hard-delete when referenced (soft always) | V | `products.js` delete |
+| FEAT-052 | Manual stock update with reason → movement `جرد`; initial stock → movement `رصيد_افتتاحي` | V | `products.js` updateStock/create |
+| FEAT-053 | Inventory adjustments `ADJ-001`+ (full count or manual) with per-item diffs and movements | V | `handlers/inventory.js` |
+| FEAT-054 | Stock movement ledger view per product, movement types, before/after quantities | V | `inventory.js`, `components/StockMovementHistory.tsx` |
+| FEAT-055 | Low stock view `v_low_stock` (نفذ/منخفض/طبيعي) and expiring-soon view `v_expiring_soon` | V | `database.js` views, `products.js` |
+| FEAT-056 | Low-stock notification auto-created when stock hits alert level after sale/manual update | V | `invoices.js`, `products.js` |
+| FEAT-057 | Category CRUD; delete blocked when active products reference it | V | `handlers/categories.js` |
+
+## Cash register
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-060 | Open session with opening balance; only one open session allowed | V | `handlers/cashSessions.js` |
+| FEAT-061 | Close session: closing balance counted, variance = closing − expected, daily totals (cash/deferred sales, returns, expenses, collections, invoice count) | V | `cashSessions.js`, `pages/CashSessionPage.tsx` |
+| FEAT-062 | Session detail with linked invoices/expenses/payments; history list | V | `cashSessions.js` |
+| FEAT-063 | Expected balance maintained incrementally by sales, expenses, collections, returns | V | all handlers |
+
+## Expenses
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-065 | Expense CRUD with categories (7 seeded), cash expenses reduce session expected balance; delete reverses | V | `handlers/expenses.js`, `pages/ExpensesPage.tsx` |
+| FEAT-066 | Custom expense categories | V | `expenses.js createCategory` |
+
+## Reports & dashboard
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-070 | Dashboard: monthly + today sales/invoices/returns/expenses/collections/net, debts, low-stock & expiry counts, 7-day chart, top-10 products today | V | `handlers/reports.js` getDashboardStats, `pages/DashboardPage.tsx` |
+| FEAT-071 | Sales report (invoices+items, summary, daily breakdown), products report with profit, customers report, suppliers report, expenses report, profit report (gross/net) | V | `reports.js` |
+| FEAT-072 | Reports page tabs: sales/inventory/purchases, date filters, print stylesheet | P | `pages/ReportsPage.tsx` |
+
+## System
+
+| ID | Feature | Evidence | Source |
+|---|---|---|---|
+| FEAT-075 | Notifications: types (low stock, expiry, overdue debt, cash close, backup, system), unread list, mark read/all, delete; bell in header | V | `handlers/audit.js`, `components/NotificationBell.tsx`, `pages/NotificationsPage.tsx` |
+| FEAT-076 | Audit log: actions (login/logout/sale/void/return/delete/price change/purchase/collection/settings/cash open-close/inventory) with filters | V | `handlers/audit.js`, all handlers |
+| FEAT-077 | Settings: shop info, currency, receipt header/footer/logo/width, tax (rate/name/inclusive), loyalty params, backup config, dark mode; 5 tabs (general/company/billing/backup/system) | V | `handlers/settings.js`, `pages/SettingsPage.tsx` |
+| FEAT-078 | Manual backup: copy SQLite file to backup dir, log to `backup_log` | V | `audit.js` backup:create |
+| FEAT-079 | Automatic backup: hourly check, schedule daily/weekly/monthly/manual at configured time, retention cleanup by `backup_keep_days` | V | `electron/main.js` setupAutoBackup |
+| FEAT-080 | Backup restore — intentionally disabled; error tells user to replace DB file manually | V | `audit.js` backup:restore |
+| FEAT-081 | Backup folder picker via native dialog | V | `audit.js` selectFolder |
+| FEAT-082 | RTL Arabic dark UI, themes, Cairo/Tajawal fonts | V | `src/styles/*`, `theme.css` |
+
+**Total features: ~60. Fully traced: ~55. Partially traced: 5 (P). Unknown: see OPEN_QUESTIONS.**
+
+
+################################################################################
+# FILE: 02_ARCHITECTURE.md
+################################################################################
+
+# 02 — Architecture
+
+## Process architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│ Electron main process (Node.js)                              │
+│  electron/main.js                                            │
+│   ├─ BrowserWindow (1400x900, min 1024x700, no menu bar)     │
+│   ├─ electron/database.js — better-sqlite3 singleton (WAL)   │
+│   ├─ electron/handlers/*.js — 17 modules, ~90 ipcMain.handle │
+│   └─ Auto-backup scheduler (setInterval 1h + startup 30s)    │
+└──────────────▲──────────────────────────────────────────────┘
+               │ IPC invoke/handle (contextBridge)
+┌──────────────┴──────────────────────────────────────────────┐
+│ Renderer (Chromium) — React 18 SPA, HashRouter               │
+│  src/app/App.tsx → routes.tsx                                │
+│   ├─ context/ShopContext.tsx — central state, loads via IPC  │
+│   ├─ pages/*.tsx — 13 pages                                  │
+│   ├─ components/ (Layout, Sidebar, Header, ui/* shadcn-style)│
+│   └─ api/index.ts — typed wrapper over window.electronAPI    │
+└──────────────────────────────────────────────────────────────┘
+```
+
+## Module map
+
+| Module | Responsibility |
+|---|---|
+| `electron/main.js` | window lifecycle, DB init, backup scheduling, startup error dialog |
+| `electron/database.js` | schema DDL, 7 migrations, seed (admin user, 1 category, 7 expense categories), PBKDF2 password hashing, `generateId` |
+| `electron/preload.js` | exposes `electronAPI` with 16 namespaces |
+| `electron/handlers/` | auth, users, categories, products, customers, suppliers, invoices, returns, purchases, expenses, cashSessions, payments, inventory, reports, settings, audit (+notifications+backup), index registrar |
+| `src/app/context/ShopContext.tsx` | React state: currentUser, settings, products, customers, categories, session, notifications, dashboard stats; loaders |
+| `src/app/hooks/usePermissions.tsx` | permission checks against currentUser |
+| `src/app/utils/` | toast helpers, currency/number/phone formatters |
+
+## Key dependencies (runtime)
+
+- **better-sqlite3 ^11.10.0** — native module, synchronous SQLite. Packaged unpacked from asar.
+- **bcrypt ^5.1.1** — listed & unpacked but **not actually used**; hashing is PBKDF2 via node `crypto` in `database.js`.
+- Electron 33, electron-builder 25, Vite 6, React 18.3, react-router 7 (HashRouter for `file://`).
+- UI: Radix primitives, MUI 7, lucide-react, recharts, sonner, tailwind 4, i18next (installed; app text is hardcoded Arabic), motion, react-dnd, others. Many are dead weight for a WPF port.
+
+## Mermaid — sale flow
+
+```mermaid
+sequenceDiagram
+  participant U as Cashier
+  participant POS as POSPage.tsx
+  participant Ctx as ShopContext
+  participant Pre as preload electronAPI
+  participant H as invoices.js handler
+  participant DB as SQLite
+
+  U->>POS: scan barcode / click product
+  POS->>POS: cart state (qty, discounts, tax, loyalty)
+  U->>POS: F12 complete+print
+  POS->>Pre: invoices.create(data)
+  Pre->>H: ipcMain.handle('invoices:create')
+  H->>DB: transaction: insert invoice+items, deduct stock,
+         insert movements, update customer debt/loyalty,
+         update cash session, insert audit + notifications
+  DB-->>H: saved invoice (real number F-xxx)
+  H-->>POS: invoice
+  POS->>Ctx: loadProducts(), loadTodayStats()
+  POS->>POS: show receipt → window.print()
+```
+
+## Data flow general pattern
+
+`React view → component event → window.electronAPI.X.y() → ipcRenderer.invoke('X:y') → handler in electron/handlers → better-sqlite3 (transaction) → result → React state refresh via ShopContext loaders → visible UI update`.
+
+There are no push events main→renderer; renderer re-fetches after mutations. No websockets, no network calls, no external services — fully offline.
+
+## Mermaid — startup and shutdown
+
+```mermaid
+flowchart TD
+  A[app.whenReady] --> B[compute dbPath %LOCALAPPDATA%/smartpos/smartpos.db]
+  B --> C[initDatabase: mkdir, open better-sqlite3, pragmas WAL/FK/UTF8/busy_timeout]
+  C --> D[ensureShopSettingsColumns: backward-compat ALTERs]
+  D --> E[createSchema: CREATE TABLE IF NOT EXISTS x17 + views + trigger]
+  E --> F[runMigrations 2..7, tracked in schema_version]
+  F --> G[seedData: admin user + category + expense cats, only if no admin]
+  G --> H[registerAllHandlers: 17 modules ~90 ipcMain.handle]
+  H --> I[setupAutoBackup: setInterval 1h + setTimeout 30s]
+  I --> J[createWindow 1400x900, preload, contextIsolation]
+  J --> K{isDev?}
+  K -->|dev| L[loadURL localhost:3000 + devtools]
+  K -->|prod| M[loadFile dist/index.html]
+  L --> N[ready-to-show -> show]
+  M --> N
+  X[window-all-closed] --> Y[db.close + app.quit]
+  ERR[any startup error] --> Z[dialog.showErrorBox Arabic + app.quit]
+```
+
+## Mermaid — IPC structure
+
+```mermaid
+flowchart LR
+  subgraph Renderer
+    P[POSPage/...] --> CTX[ShopContext loaders]
+    P --> API[api/index.ts typed wrapper]
+    CTX --> API
+    API --> PRE[window.electronAPI - preload contextBridge]
+  end
+  subgraph Main
+    PRE -->|invoke 'domain:method'| HND[handlers/*.js]
+    HND -->|validation Arabic errors| TXN[db.transaction]
+    TXN --> DB[(SQLite WAL)]
+    HND -->|throw Error| PRE
+  end
+  HND -->|result object| PRE --> P
+  P -->|reload affected collections| CTX
+```
+
+## Mermaid — data flow & persistence (sale example)
+
+```mermaid
+flowchart TD
+  UI[Cashier input: scan/click/qty/discount] --> STATE[React cart state - client-side calc]
+  STATE --> CALC[calculateCart: subtotal, item discounts, invoice discount, tax, points, total]
+  CALC --> PAY{payment method}
+  PAY -->|cash| V1[paid >= total? change calc]
+  PAY -->|credit| V2[customer required, paid < total]
+  V1 --> CALL[api.invoices.create payload]
+  V2 --> CALL
+  CALL --> TRX[(SQLite transaction)]
+  TRX --> R1[invoices row F-xxx]
+  TRX --> R2[invoice_items rows]
+  TRX --> R3[products.stock -= qty]
+  TRX --> R4[stock_movements rows]
+  TRX --> R5[customers balances/loyalty]
+  TRX --> R6[cash_sessions totals]
+  TRX --> R7[audit_log row]
+  TRX --> R8[notifications if low stock]
+  TRX --> RESP[saved invoice]
+  RESP --> UI2[receipt modal + optional print]
+  RESP --> REFRESH[loadProducts + dashboard stats reload]
+```
+
+
+################################################################################
+# FILE: 03_UI_AND_NAVIGATION.md
+################################################################################
+
+# 03 — UI and Navigation
+
+## Window
+
+Single `BrowserWindow` 1400×900 (min 1024×700), title "الكاشير الذكي — Smart Cashier", auto-hidden menu bar, dark RTL Arabic UI. HashRouter (`file://` compatible).
+
+## Routes (`src/app/routes.tsx`)
+
+| Path | Page | Guard permission |
+|---|---|---|
+| `/` | redirect → `/login` | — |
+| `/login` | LoginPage | — |
+| `/dashboard` | DashboardPage | none |
+| `/pos` | POSPage | none |
+| `/notifications` | NotificationsPage | none |
+| `/inventory` | InventoryPage | `can_manage_inventory` |
+| `/customers` | CustomersPage | `can_add_customers` |
+| `/suppliers` | SuppliersPage | `can_add_suppliers` |
+| `/reports` | ReportsPage | `can_view_reports` |
+| `/purchases` | PurchasesPage | `can_manage_inventory` |
+| `/returns` | ReturnsPage | `can_process_returns` |
+| `/expenses` | ExpensesPage | `can_record_expenses` |
+| `/users` | UsersPage | `can_manage_users` |
+| `/settings` | SettingsPage | `can_manage_settings` |
+
+All non-login routes render inside `Layout` = Sidebar + Header + content. Sidebar items hidden when permission missing (`Sidebar.tsx`).
+
+## Page inventory
+
+### LoginPage
+Split screen, branding + feature bullets, username/password with show/hide, inline error. On `must_change_password=1` → forced password-change dialog (new + confirm, min 6 chars, ≠ admin123).
+
+### DashboardPage
+KPI cards (monthly sales/invoices/debt/expenses; today's sales/returns/expenses/collections/net), 7-day sales chart, top products today, low stock/expiry alerts, quick links. Data: `reports:getDashboardStats`.
+
+### POSPage (the core screen, 1748 lines)
+Left: search box + product grid colored by category, barcode input. Right: cart panel — customer selector, items table with qty steppers and per-line discount, invoice discount %, loyalty redemption, payment method toggle (cash/credit), paid amount + change, totals breakdown. Dialogs: receipt preview, suspended invoices list, customer quick-add. Keyboard: F2/F4/F9/F10/F12. Print via `window.print()` with receipt markup.
+
+### InventoryPage
+Product table with search + category filter, inline add/edit form (name, barcode, prices, cost, stock, units, category, production/expiry dates), delete with confirm (soft), low-stock highlights, stock movement history per product, inventory adjustments.
+
+### CustomersPage
+Cards/table of customers with credit limit usage bars, trust level badges, blacklist, add/edit dialogs with full address fields, debt collection dialog, debt history view, segmentation.
+
+### SuppliersPage
+Parallel to customers: balance tracking, payment (سداد) dialog, purchase totals.
+
+### PurchasesPage
+Purchase invoice creation with item rows (product, qty, unit price, expiry), supplier select, paid amount, shipping/discount, draft vs received, list with payment status badges, delete.
+
+### ReturnsPage
+Find original invoice, select items + quantities with max validation, reason/type/condition selects, refund calc, list of returns with delete reversal.
+
+### ExpensesPage
+Expense list by date range/category, add/edit dialog with category select (or new category), amount, method, description, link to open session.
+
+### CashSessionPage (note: NOT in routes.tsx — orphaned?)
+Open session dialog (opening balance), active session dashboard with live totals, close dialog (counted balance, variance display), session history list. **Observation: `CashSessionPage.tsx` exists but is not registered in `routes.tsx`; session open/close UI may be embedded elsewhere (POS/Layout). Needs runtime verification — see OPEN_QUESTIONS.**
+
+### UsersPage
+User table, add/edit with role select + permission checkboxes grid, activate/deactivate, delete protection for main admin.
+
+### SettingsPage
+Left tab rail: عام / بيانات الشركة / الفواتير والضرائب / النسخ الاحتياطي / النظام. Forms for shop info, currency, tax, receipt, loyalty, backup schedule/time/path/retention + manual backup button + next-backup calc, system stats (DB size etc).
+
+### NotificationsPage
+List of notifications by type with icons, mark read/all, delete.
+
+## Global components
+`Layout`, `Sidebar` (permission-filtered nav), `Header` (title, NotificationBell, user menu/logout), `ErrorBoundary`, `ConfirmDialog`, `EmptyState`, `KPICard`, toast system (sonner), full shadcn-style `ui/` kit.
+
+## Keyboard behavior
+- POS: F2 focus search, F4 suspend, F9 suspended list, F10 checkout no-receipt, F12 checkout+print.
+- Forms/dialogs: Enter submit, Escape close, Ctrl+S save, Ctrl+P print (`useKeyboard.ts`).
+
+
+################################################################################
+# FILE: 04_WORKFLOW_AND_DATA_FLOWS.md
+################################################################################
+
+# 04 — Workflow and Data Flows (end-to-end traces)
+
+## WF-1: Sale (POS checkout) — FEAT-010..018
+
+1. Cashier scans barcode or clicks product tile → `POSPage` adds/increments `CartItem` in React state; per-item totals computed client-side: `item_subtotal = qty × unit_price`; `item_discount_amount = subtotal × pct/100` (clamped 0–100); `item_tax = (after_discount × tax_rate/100)` if tax enabled; `item_total = after_discount + tax`.
+2. Cart totals (`POSPage.tsx` ~L230): `items_discount_total = Σ item discounts`; `invoice_discount_amount = (subtotal − items_discount) × invoicePct/100`; `beforeTax = subtotal − items_disc − invoice_disc`; `tax_amount = beforeTax × rate/100` (if enabled); `points_discount = pointsToRedeem × pound_per_point`; `total = beforeTax + tax − points_discount`.
+   - Note: item-level tax is computed per line AND tax is also computed on the whole — verify exact combined behavior in testing; the UI uses one canonical `cart` object.
+3. Validation: credit payment requires a customer; paid amount on credit must be < total; empty cart blocked.
+4. `api.invoices.create(payload)` → `invoices.js` `invoices:create` — **single SQLite transaction**:
+   - invoice number `F-xxx` = last sell invoice number +1 (zero-padded 3);
+   - insert invoice row (status `مكتمل`);
+   - per item: insert `invoice_items`; if not service: `stock −= qty`, insert `stock_movements` (type `بيع`, before/after); if stock ≤ alert → insert notification `نقص_مخزون`;
+   - if credit: customer `current_balance/credit_used/total_debts += credit_amount`, `total_purchases += total`, last dates set; cash-with-customer: only totals/dates;
+   - loyalty: earn → balance up + `loyalty_transactions` (اكتساب); redeem → balance down (استخدام);
+   - cash session: cash → `total_sales_cash += total`, `expected_balance += paid − change`, `invoices_count +1`; credit → `total_sales_deferred += credit`, partial cash part added;
+   - audit row `بيع_جديد`.
+5. Renderer reloads products + dashboard stats, shows receipt (or skips on F10), optionally `window.print()`.
+
+## WF-2: Void invoice — FEAT-019
+
+`invoices:void` transaction: status → `ملغي` with reason; per item restore stock + movement `مرتجع_بيع`; if credit reversed customer balances with `MAX(0,…)`; cash session decremented (cash only); audit `إلغاء_فاتورة`. Only allowed when status = `مكتمل`.
+
+## WF-3: Return — FEAT-025/026
+
+`returns:create` transaction: validates invoice exists, per-product cumulative returned qty ≤ invoiced qty (joins all previous returns), user/customer/products exist → inserts return `R-xxx` + items; restock items → stock up + movement; credit-origin → customer debt reduced + audit `تخفيض_دين`; cash-origin → session `total_returns +=`, `total_sales_cash −=`, `expected −=`; original invoice status → `مرتجع` **and its `total` is reduced by refund_amount** (reporting impact); audit `مرتجع`.
+Delete return reverses everything including invoice total and status → `مكتمل`.
+
+## WF-4: Purchase receipt — FEAT-030/031
+
+`purchases:create` transaction: number `P-xxx`; payment_status derived from paid vs total; unless draft: per item stock += qty + movement `شراء`; **product cost overwritten with purchase unit price**; expiry updated; supplier balance += remaining (only if unpaid remainder), `total_purchases += total`; audit `شراء_جديد`.
+
+## WF-5: Debt collection — FEAT-042
+
+`payments:create` direction `تحصيل`, party customer: insert payment; customer `current_balance/credit_used` −= amount (floor 0), `total_paid += amount`, `last_payment_date`; if cash + session → `total_collections`/`expected_balance +=`; audit `تحصيل_دين`.
+Direction `سداد` to supplier: supplier balance down; linked purchase `paid/remaining/payment_status` updated.
+
+## WF-6: Cash session lifecycle — FEAT-060/061
+
+Open: rejects if another open session exists; `expected_balance = opening_balance`. During the day every cash sale/collection adds, expenses and cash returns subtract. Close: `difference = closing_balance − expected_balance`, status closed, audit.
+
+## WF-7: Login — FEAT-001/002
+
+`auth:login` → user by username AND `is_active=1` → PBKDF2 verify (10000 iter sha512, salt:hash hex) → `last_login_at` update → audit `تسجيل_دخول` → user object **without password_hash**. If `must_change_password` → forced change flow (`auth:forcePasswordChange`, no old password needed).
+
+## WF-8: Backup — FEAT-078/079
+
+Manual: `backup:create` copies the live DB file into backup dir (settings path or `userData/backups`), logs `backup_log` (type يدوي). Auto: hourly timer in main process; runs only during the configured hour when due per schedule; retention deletes `smartpos-backup-*.db` older than `backup_keep_days`. File copy of a WAL-mode live DB is a raw `fs.copyFileSync` — not a consistent snapshot in theory; low risk at small scale but noted.
+
+## WF-9: Stock adjustment — FEAT-053
+
+`inventory:createAdjustment`: number `ADJ-xxx`; per item `qty_system` vs `qty_actual`; nonzero diff → product.stock = actual + movement `جرد`; audit.
+
+## WF-10: Settings update — FEAT-077
+
+`settings:update` whitelists 28 columns, updates row id=1, audit `تغيير_إعدادات` (only when `user_id` passed).
+
+## Cross-cutting: every mutation path
+
+`UI event → electronAPI.X.y(args) → ipcRenderer.invoke → handler validation (Arabic error strings) → db.transaction → result → renderer re-fetches affected collections → toast success/error`. Errors thrown in main propagate to renderer as rejected promises with `Error: …` messages shown via `notify.error`.
+
+
+################################################################################
+# FILE: 05_DATA_MODEL_AND_STORAGE.md
+################################################################################
+
+# 05 — Data Model and Storage
+
+## Storage
+
+Single SQLite file at `%LOCALAPPDATA%\smartpos\smartpos.db` (fallback `userData`). Pragmas: `journal_mode=WAL`, `foreign_keys=ON`, UTF-8, `busy_timeout=5000`. Created/migrated/seeded on app start. Schema is authored inline in `electron/database.js` (`createSchema`) + versioned migrations 2–7 in `runMigrations` tracked in `schema_version`. Backups are file copies named `smartpos-backup-<ISO-timestamp>.db` in settings-defined folder or `userData/backups`.
+
+## Tables (17) — column details in `electron/database.js` lines 90–765
+
+| Table | Purpose / key columns | Notes |
+|---|---|---|
+| `shop_settings` | Singleton row (CHECK id=1): shop identity, currency EGP/ج.م, receipt config (width 58/80mm/A4), tax (rate/name/inclusive), loyalty (points_per_pound, pound_per_point, min_redeem), backup config, dark_mode | single row enforced |
+| `users` | id TEXT pk, username unique, password_hash `salt:hash` PBKDF2, role admin/manager/cashier, 25 permission ints, pin_code, must_change_password, is_active | soft delete; `user-admin-001` protected |
+| `categories` | tree via parent_id, color, pos_order | soft delete, deletion blocked if used |
+| `suppliers` | contact info, current_balance, total_purchases, last_purchase_date | soft delete |
+| `customers` | contact+address parts, credit_limit/current_balance/credit_used, trust_score 0–100 + trust_level (ممتاز/جيد/متوسط/ضعيف), loyalty_points, totals, blacklist, reminder config | soft delete |
+| `products` | name, barcode unique + alt, price/wholesale/min, cost, units+conversion, type & storage enums, stock/stock_alert/max/reorder, expiry+production dates, tax overrides, pos_order/color, is_service | soft delete; `updated_at` trigger |
+| `cash_sessions` | user, opening/closing/expected/difference, totals (cash/credit/deferred sales, returns, expenses, collections), invoices_count, status open/closed | one open at a time (app-level) |
+| `invoices` | number unique `F-xxx`, type بيع/مرتجع, customer+user snapshots, totals, payment_method نقدي/آجل, paid/change/credit, loyalty points, status مكتمل/معلق/ملغي/مرتجع, void_reason, printed_count | status CHECK predates new return statuses (migration 4 note) |
+| `invoice_items` | per-line qty/unit/prices/discount/tax/total, product snapshot | cascade delete |
+| `returns` | number `R-xxx`, original invoice ref, reason/type enums, refund amount+method, session ref | |
+| `return_items` | qty_returned, refund per line, restock flag, condition enum | |
+| `purchases` | number `P-xxx`, supplier snapshot, totals incl shipping, paid/remaining, payment_status enum, status مسودة/مستلم/ملغي, supplier_invoice_ref | |
+| `purchase_items` | per-line incl expiry_date | |
+| `stock_movements` | ledger: type enum (شراء/بيع/مرتجع_بيع/مرتجع_شراء/جرد/هالك/رصيد_افتتاحي), qty before/change/after, unit_cost, ref_type/ref_id, user | never deleted |
+| `inventory_adjustments` + `adjustment_items` | `ADJ-xxx`, type جرد_كامل/تعديل_يدوي, per-item system vs actual | |
+| `payments` | direction تحصيل/سداد, party customer/supplier, amount, method, optional invoice/purchase/session links | |
+| `expense_categories` / `expenses` | 7 seeded categories; expense amount/description/method/date/session/user | |
+| `loyalty_transactions` | type اكتساب/استخدام/تعديل_يدوي, balance before/after, source فاتورة/مرتجع/يدوي | |
+| `notifications` | type enum (نقص_مخزون/انتهاء_صلاحية/دين_متأخر/إغلاق_صندوق/نسخة_احتياطية/نظام), is_read | |
+| `audit_log` | autoincrement, user snapshot, action, entity type/id, description, old/new JSON | |
+| `backup_log` | type تلقائي/يدوي, file path/name/size, status نجح/فشل | |
+| `schema_version` | migration tracking | versions 1–7 |
+
+## Views
+- `v_daily_summary` — per-day invoice counts/sales/returns/net.
+- `v_low_stock` — active non-service products at/below alert with status نفذ/منخفض/طبيعي.
+- `v_expiring_soon` — products expiring within their `expiry_alert_days` with days remaining.
+
+## Triggers
+- `trg_products_updated` — maintains `products.updated_at`.
+
+## ID & numbering conventions
+- Row ids: `generateId(prefix)` = `prefix-<base36 timestamp>-<8 hex>` e.g. `inv-lx…-ab12cd34`.
+- Human numbers: invoices `F-001+`, returns `R-001+`, purchases `P-001+`, adjustments `ADJ-001+` — computed as max+1 from the most recent row (not concurrency-safe; single-user app).
+
+## Data retention
+No purging except backup rotation (`backup_keep_days`, default 30). `deleteAppDataOnUninstall: true` in NSIS config — uninstall **deletes** `%APPDATA%` app data (note: DB lives in LOCALAPPDATA; verify exact path behavior in installer testing).
+
+## Migration notes for .NET port
+The schema is 100% portable: SQLite file can be reused as-is by Microsoft.Data.Sqlite or System.Data.SQLite. Enum values are Arabic strings — must be preserved exactly for compatibility. WAL mode fine. The double-write columns (customer balances etc.) are maintained by application logic, not triggers — the port must reproduce every increment/decrement exactly or provide a rebuild/verification routine.
+
+
+################################################################################
+# FILE: 06_INTERPROCESS_AND_EXTERNAL_INTEGRATIONS.md
+################################################################################
+
+# 06 — Interprocess and External Integrations
+
+## IPC surface
+
+One bridge: `window.electronAPI` exposed via `contextBridge` in `electron/preload.js`. All calls are `ipcRenderer.invoke` → `ipcMain.handle` request/response. **No** `send`/`on` push channels, no main→renderer events.
+
+Namespaces and channels (89 total):
+
+| Namespace | Channels |
+|---|---|
+| auth | login, logout, changePassword, forcePasswordChange |
+| settings | get, update |
+| users | getAll, getById, create, update, delete, toggleActive |
+| categories | getAll, create, update, delete |
+| products | getAll, getById, getByBarcode, create, update, delete, updateStock, getLowStock, getExpiringSoon, search |
+| customers | getAll, getById, create, update, delete, search, getDebtors, getDebtHistory |
+| suppliers | getAll, getById, create, update, delete |
+| invoices | getAll, getById, create, void, delete, getByCustomer, getNextNumber, getSuspended, suspend, resumeSuspended, deleteSuspended |
+| returns | getAll, getById, create, delete, getByInvoice |
+| purchases | getAll, getById, create, update, delete, getNextNumber |
+| expenses | getAll, create, update, delete, getCategories, createCategory |
+| cashSessions | getAll, getCurrent, open, close, getById |
+| payments | getAll, create, getByParty |
+| inventory | getStockMovements, createAdjustment, getAdjustments |
+| reports | getDailySummary, getSalesReport, getProductsReport, getCustomersReport, getSuppliersReport, getExpensesReport, getProfitReport, getDashboardStats |
+| audit | getAll |
+| notifications | getAll, getUnread, markRead, markAllRead, delete |
+| backup | create, getLog, restore, selectFolder |
+
+## OS integrations
+
+| Integration | Where | Notes |
+|---|---|---|
+| File system | DB file, backup copy/cleanup, folder creation | `fs` in main process only |
+| Native dialogs | `dialog.showOpenDialog` (backup folder picker), `dialog.showErrorBox` (fatal startup error) | electron API |
+| Printing | `window.print()` in renderer — Chromium print preview / silent system dialog | receipt + reports printing |
+| Native module | better-sqlite3 `.node` binary, unpacked from asar, rebuilt per Electron ABI (`@electron/rebuild`) | x86/x64 native bitness matters |
+| Tray / hotkeys / startup / notifications OS-level | **None** — no tray, no global hotkeys, no autostart, no Windows toast notifications | confirmed absent in main.js |
+
+## External services
+
+**None.** No HTTP calls, no update mechanism (no electron-updater), no telemetry, no licensing, no cloud sync. Fully offline.
+
+## Child processes / shell
+
+**None.** No `child_process`, no PowerShell/CMD/registry access anywhere in the app code.
+
+## .NET replacement guidance
+
+The entire IPC layer collapses into direct in-process service calls in a single-process WPF app. The only OS integrations to reproduce: file copy/backup, a folder-picker dialog, and printing (WPF `PrintDocument`/`PrintDialog` instead of browser print). Receipt printing should be implemented with proper 58/80mm thermal formatting rather than imitating `window.print()`.
+
+
+################################################################################
+# FILE: 07_BUSINESS_RULES_AND_VALIDATION.md
+################################################################################
+
+# 07 — Business Rules and Validation
+
+## Pricing & totals (POS)
+
+- Line: `item_subtotal = qty × unit_price`; `item_discount_amount = item_subtotal × pct / 100` (pct clamped 0–100); tax per item when enabled; `item_total = after_discount + item_tax`.
+- Invoice: `invoice_discount_amount = (subtotal − Σitem_discounts) × invoicePct/100`; `beforeTax = subtotal − Σitem_discounts − invoice_discount`; `tax_amount = beforeTax × tax_rate/100` when `tax_enabled`; `total = beforeTax + tax − points_discount`.
+- Tax: computed twice in parallel — per line (`item_tax_amount` inside `item_total` for display/loyalty) and once at invoice level (`cart.tax_amount` = beforeTax × rate, the value persisted on the invoice). The persisted invoice total = beforeTax + invoice-level tax − points_discount, so line-level tax amounts are informational/rounding-divergent; `tax_inclusive` flag is read but no inclusive extraction math exists — flag effectively unused.
+- Per-user max discount: `max_discount_pct` (cashier default 10, admin/manager 100) — enforced in UI permission layer.
+- Customer-specific `allowed_discount_pct` exists in schema.
+
+## Payment rules
+
+- Cash: `paid` may exceed total → `change_amount = paid − total`.
+- Credit (آجل): requires customer; paid must be < total; `credit_amount = total − paid`.
+- Credit sale effects: customer `current_balance`, `credit_used`, `total_debts` all += credit_amount.
+- Collections reduce balances with `MAX(0, …)` floor.
+
+## Loyalty
+
+- Earn: **per line** `item_loyalty_points = floor(item_total / 100)` (POSPage.tsx `recalculateCartItem`) — hardcoded 1 point per full 100 EGP of the line total, independent of `points_per_pound` setting (setting exists but is not used in this formula). Invoice `points_earned` = Σ line points.
+- Redeem: minimum `min_redeem_points` (default 100); discount = points × `pound_per_point` (default 0.1).
+- Balances tracked with before/after snapshots in `loyalty_transactions`.
+
+## Stock rules
+
+- Services (`is_service=1`) never generate stock movements.
+- UI blocks overselling: cannot add/increase qty beyond `product.stock` (warning toast). Backend does **not** enforce it — direct IPC call can drive stock negative.
+- Low stock notification when `0 ≤ stock ≤ stock_alert` after a sale or manual update.
+- Returns validate cumulative returned qty per product ≤ original invoice qty.
+- Void restores full quantities; purchase delete does **not** reverse stock (asymmetry — existing behavior).
+
+## Numbering & identity
+
+- Invoice/return/purchase/adjustment numbers: prefix + 3-digit zero-padded increment of last row by `created_at`. Duplicate risk if rows are deleted — accepted existing behavior.
+- Duplicate checks: product name (case-insensitive) or barcode; customer/supplier name or phone; category delete blocked when referenced.
+
+## RBAC permission matrix (defaults; each flag individually overridable per user)
+
+| Permission | admin | manager | cashier |
+|---|---|---|---|
+| view costs | ✓ | ✓ | ✗ |
+| apply discount | ✓ (100%) | ✓ (100%) | ✓ (max 10%) |
+| void invoice | ✓ | ✓ | ✗ |
+| manage/add/edit/delete products | ✓ | ✓ | ✗ |
+| manage inventory | ✓ | ✓ | ✗ |
+| view reports | ✓ | ✓ | ✓ |
+| manage customers (edit/delete) | ✓ | ✓ | ✗ (add only) |
+| manage suppliers (edit/delete) | ✓ | ✓ | ✗ (add only) |
+| manage users / settings / audit log / delete invoices / give rewards | ✓ | ✗ | ✗ |
+| record expenses / process returns | ✓ | ✓ | ✓ |
+
+Protected: `user-admin-001` cannot be deleted, deactivated, or have role changed.
+
+## Validation rules (backend-enforced)
+
+- Login: user must exist and `is_active=1`; Arabic errors "اسم المستخدم غير موجود" / "كلمة المرور غير صحيحة".
+- Password change: min 6 chars (UI), forced-change flow; new ≠ admin123 (UI rule).
+- Expense creation validates user and category exist.
+- Returns validate existence of invoice/user/customer/products.
+- Only one open cash session; closing a closed session errors.
+- Void only allowed on `مكتمل` invoices.
+- Settings update whitelisted to 28 columns.
+- Trust level mapped EN→AR, default `جيد`; `trust_score` CHECK 0–100.
+
+## State transitions
+
+- Invoice: `معلق` (suspended) → deleted on resume (re-created fresh) or deleted manually; `مكتمل` → `ملغي` (void) or `مرتجع` (return); delete return on a fully-returned invoice restores status `مكتمل`.
+- Purchase: `مسودة` (no stock effect) → `مستلم` (stock-in); `ملغي` excluded from lists.
+- Cash session: `open` → `closed` (terminal).
+- Adjustment: created directly as `مكتمل`.
+
+
+################################################################################
+# FILE: 08_ERRORS_LOGGING_AND_RECOVERY.md
+################################################################################
+
+# 08 — Errors, Logging and Recovery
+
+## Error paths
+
+- **Startup failure** (DB init/handler registration): `dialog.showErrorBox('خطأ في التشغيل', …)` then `app.quit()` (`main.js`).
+- **IPC handler errors**: thrown `Error` with Arabic message → rejected promise in renderer → `notify.error(err.message)` toast. No structured error codes; message strings are the contract.
+- **Validation errors** (thrown in main): missing invoice/user/customer/product/category, duplicate name/phone/barcode, credit-overpayment, return qty exceeded, double session open, void of non-completed invoice, protected admin operations, backup restore always throws.
+- **Renderer**: `ErrorBoundary` component wraps the app; form-level inline errors (e.g. inventory form); toast for API failures.
+- **Debug noise**: several handlers log `[DEBT-TEST]`, `[DEBUG]` verbose console output (returns, invoices) — should not be carried into the port.
+
+## Logging
+
+- No log files. `console.log`/`console.error` only (visible in devtools / stdout). `better-sqlite3` opened with `verbose: console.log` — every SQL statement is logged in dev.
+- `audit_log` table is the durable business-event log (login, sales, voids, returns, deletions, price changes with old/new JSON, purchases, collections, settings, sessions, adjustments).
+- `backup_log` records backup success/failure with error message.
+
+## Retry & recovery behavior
+
+- **No retries anywhere.** SQLite `busy_timeout=5000` absorbs transient locks.
+- All multi-write operations are wrapped in better-sqlite3 `db.transaction` → atomic rollback on throw (sales, voids, returns, purchases, payments, adjustments).
+- Backup failure is logged to `backup_log` with status `فشل`; app continues.
+- Auto-backup timer errors are caught and logged, timer continues.
+- Migration failure: duplicate-column errors are tolerated (migration marked applied); other errors abort startup (fatal dialog).
+- Restore is deliberately unsupported in-app (manual file replacement).
+
+## Diagnostic behavior
+
+- Dev mode opens detached DevTools automatically.
+- `test-scripts/` contains a manual test checklist, OWASP security test script, IPC validation script, and SQL test queries — useful as a behavioral spec for the port.
+- No crash reporting, no telemetry, no diagnostic export.
+
+## .NET port guidance
+
+- Keep Arabic error messages verbatim — users know them.
+- Add a real log file (e.g. `%LOCALAPPDATA%\smartpos\logs\app.log`) — improvement over original, note as intentional change.
+- Keep transaction-per-operation semantics exactly; use SQLite transactions in the service layer.
+
+
+################################################################################
+# FILE: 09_SECURITY_AND_PERMISSIONS.md
+################################################################################
+
+# 09 — Security and Permissions
+
+## What the original does right
+
+- `contextIsolation: true`, `nodeIntegration: false` in the renderer; only the whitelisted preload API is exposed.
+- SQL injection: all queries use bound parameters (better-sqlite3 prepared statements). Settings column whitelist prevents injection into dynamic UPDATE.
+- Passwords: PBKDF2-SHA512, 10000 iterations, 16-byte random salt, hex `salt:hash` format; hash never returned to renderer (`password_hash` stripped; USER_COLUMNS excludes it).
+- `bcrypt` dependency is present but unused — hashing is the Node-crypto PBKDF2 above.
+
+## Risks and weaknesses in the original (documented; fix in port, don't replicate blindly)
+
+| Risk | Detail |
+|---|---|
+| **Seed credentials** | `admin / admin123` seeded; `must_change_password=1` on the seed row — but `seedData` inserts `must_change_password` … verify: the INSERT sets the column list including `must_change_password` with value position 9th of trailing ints — the seed actually passes `1` in that position (confirmed in `database.js` line ~797-808: values `1,1,100,1,1,1,1,1,` — the 8th value 1 maps to `must_change_password`). Note: migrations never re-apply it. |
+| **Default password `1234`** for new users without forced change (`users:create` uses `hashPassword(data.password || '1234')`; `must_change_password` not set) | port should force change on first login — document as security change |
+| **Permissions enforced only in UI** | every IPC handler is callable with any user_id; no server-side authorization checks. In a single-user desktop app this is moderate, but the port should enforce permissions in the service layer |
+| **Installer requires Administrator** (`requestedExecutionLevel: requireAdministrator`) with `allowElevation` — unnecessary for the app itself; NSIS artifact only | port installer should install per-user or elevated-once without running the app elevated |
+| **`sandbox: false`** in webPreferences | tighter in any web view; N/A in native port |
+| **Backup copies the live DB with plain file copy** — possible torn copy under WAL write load | port should use SQLite backup API / VACUUM INTO |
+| **Audit rows sometimes misattribute user** (`'النظام'` hardcoded user_name, fallback to first user) | fix attribution in port |
+| **No secrets** in repo — confirmed no API keys/tokens; nothing to migrate |
+| **Pin code stored plaintext** (`users.pin_code`) — sensitive if used for quick login | hash in port or drop |
+| `deleteAppDataOnUninstall: true` — uninstall wipes user data **without consent prompt** | port uninstaller must ask |
+
+## Permissions model
+
+25 boolean flags per user (see 07 matrix) + `max_discount_pct`. Enforcement points in original: sidebar filtering, `PermissionRouteGuard`, `usePermissions` in pages. Backend: **none**.
+
+## Input validation
+
+Backend validates existence and duplicates; numeric ranges mostly unvalidated (negative prices/qty accepted by handlers). UI clamps discounts 0–100. Port: add server-side numeric validation, record as intentional hardening.
+
+## Process execution / network
+
+None — no shell-outs, no network. The port should stay equally offline; if printing spawns anything, use .NET APIs directly.
+
+
+################################################################################
+# FILE: 10_BUILD_INSTALL_AND_RELEASE.md
+################################################################################
+
+# 10 — Build, Install and Release
+
+## Toolchain (original)
+
+- Node + npm; dev: `vite --port 3000` + `electron .` (`dev:electron` with concurrently/wait-on).
+- Native rebuild: `@electron/rebuild -f -w better-sqlite3` (postinstall `electron-builder install-app-deps`).
+- Build: `vite build` → `dist/`, then `electron-builder --win --config electron-builder.json` → NSIS installer in `release/`.
+- `installer.nsh` — custom NSIS script (small, 472 bytes).
+
+## Package contents
+
+- asar-packed app with `dist/**`, `electron/**`, better-sqlite3 + bcrypt (+bindings, file-uri-to-path) unpacked as native `.node` modules.
+- Product name inconsistencies: `package.json` build.productName = "نظام الكاشير الذكي" / appId `com.smartpos.cashier`; `electron-builder.json` productName = "SmartCashier" / appId `com.smartcashier.pos`. The json config wins when passed via `--config`.
+- Installer: non-one-click NSIS, Arabic (language 1025), user can change install dir, desktop+start-menu shortcuts, **`requireAdministrator`**, `deleteAppDataOnUninstall: true`, artifact `SmartCashier-Setup-<version>.exe`.
+
+## Runtime prerequisites (original)
+
+None beyond Windows — Electron bundles Chromium/Node. No .NET, no external DB, no internet.
+
+## Update mechanism
+
+**None.** New version = manually install over. Documented gap.
+
+## .NET port packaging plan
+
+- MSBuild/`dotnet publish` won't apply — use classic `.sln` + MSBuild, `net48`, platform **x86** preferred.
+- Dependencies: SQLite — **System.Data.SQLite** is the only game in town for .NET Framework 4.8 (Microsoft.Data.Sqlite requires .NET Standard 2.0/2.1 issues on net48: actually Microsoft.Data.Sqlite 6.x supports net461+ via .NET Standard 2.0 and works on net48 with eSQLite3 native bits — verify x86). Safer: System.Data.SQLite 1.0.x with mixed-mode x86 assembly. Decide in dependency audit phase — see 11.
+- Installer: WiX or Inno Setup or NSIS — must detect/install **.NET Framework 4.8** (Windows 7 SP1 needs it; offline redistributable `ndp48-x86-x64-allos-enu.exe` bundled or downloaded). Windows 10 1803+ ships 4.7.2+, Win11 ships 4.8.1 — check-and-skip logic required.
+- Per-machine install to `Program Files (x86)` with data in `%LOCALAPPDATA%\smartpos` (same path as original → data continuity).
+- Uninstaller must NOT delete `%LOCALAPPDATA%\smartpos` without explicit user consent.
+- No admin requirement for running the app; installer elevation only.
+
+
+################################################################################
+# FILE: 11_DEPENDENCY_AND_COMPATIBILITY_AUDIT.md
+################################################################################
+
+# 11 — Dependency and Compatibility Audit
+
+## Original dependency inventory (runtime-relevant only)
+
+| Package | Version | Purpose | License | .NET replacement |
+|---|---|---|---|---|
+| better-sqlite3 | ^11.10.0 | SQLite embedded DB (native) | MIT | System.Data.SQLite or Microsoft.Data.Sqlite (see below) |
+| bcrypt | ^5.1.1 | present but **unused** | MIT | none (PBKDF2 via .NET `Rfc2898DeriveBytes`) |
+| electron | ^33.4.11 | shell | MIT | WPF/.NET Framework 4.8 runtime |
+| react / react-router 7 | 18.3 / 7.13 | UI SPA | MIT | WPF views + navigation |
+| @mui/material 7, radix-ui kit | — | widgets | MIT | WPF native controls + styling |
+| recharts | 2.15 | dashboard charts | MIT | LiveCharts/WpfPlot or custom drawing; Simple alternative: OxyPlot (net48 OK) |
+| lucide-react / icons | 0.487 | icons | ISC | Segoe MDL2/Fluent icons or embedded PNGs |
+| sonner | 2.0 | toasts | MIT | custom toast/notification control |
+| i18next | 25 | installed but UI is hardcoded Arabic | MIT | resx resources or hardcoded Arabic initially |
+| tailwind 4 | 4.1 | styling | MIT | WPF styles/resource dictionaries |
+| date-fns, clsx, cmdk, vaul, motion, embla, react-dnd, input-otp, react-slick, react-popper, react-day-picker, react-hook-form, canvas-confetti, next-themes | — | assorted UI sugar | — | mostly droppable; reimplement only used behaviors |
+
+## Windows 7 SP1 / .NET Framework 4.8 compatibility analysis
+
+### Critical decision: SQLite library
+
+| Candidate | net48 support | x86 native | Win7 SP1 | Verdict |
+|---|---|---|---|---|
+| **System.Data.SQLite 1.0.118/119** | yes (net46 binaries work) | yes, mixed-mode x86/x64 | yes | **Recommended** — mature, single-file mixed-mode interop |
+| Microsoft.Data.Sqlite 6.0.x | net461+ via netstandard2.0 | eSQLite3 native x86 available | mostly, but requires VC++ runtime 2015-2022 on Win7 | viable but more deployment friction |
+| Microsoft.Data.Sqlite ≥7/8 | drops netfx support gradually | — | risky | avoid |
+
+VC++ redistributable note: System.Data.SQLite mixed-mode also needs MSVC runtime statically linked (it is — static). Confirm during spike.
+
+### .NET Framework 4.8 on Windows 7 SP1
+
+- Supported, requires SP1 + specific updates (KB3140245 chain historically; installer should bundle offline ndp48 redist ~111 MB or use web bootstrapper).
+- TLS: nothing network-dependent in app — irrelevant.
+
+### Other compatibility constraints
+
+- WPF is fully available on net48/Win7. RTL (`FlowDirection="RightToLeft"`) supported.
+- Printing: `System.Printing` + `PrintDialog` native Win32 — works on Win7. Thermal receipt via raw `PrintDocument` or POS driver; verify with user's printer model — OPEN QUESTION.
+- No WebView2, no WinRT, no Windows App SDK — per constraints.
+- C# language version: 7.3 max for net48 with classic compiler; can use newer with LangVersion but keep conservative syntax.
+- Single x86 build preferred: confirm System.Data.SQLite x86 mixed assembly. If any dependency turns out x64-only → STOP and escalate per migration rules.
+
+### Font/RTL rendering
+
+Original uses Cairo/Tajawal web fonts. WPF fallback: install/bundle Cairo font (OFL license — embedding allowed with license copy) or use Segoe UI (good Arabic support, no install needed on Win7+).
+
+## License audit
+
+All runtime deps MIT/ISC/BSD — permissive. No GPL contamination. SQLite itself is public domain. System.Data.SQLite is public domain. Cairo/Tajawal fonts: SIL OFL.
+
+## High-risk items
+
+1. Arabic string enums in DB — must round-trip exactly (encoding UTF-8).
+2. better-sqlite3 WAL file reuse: the .NET app can open the same DB file — validate schema compatibility by reading `user_version`/`schema_version` on first run.
+3. PBKDF2 verification must match exactly (hex lowercase, `salt:hash` split) so existing passwords keep working — implement byte-identical verification in C#.
+
+
+################################################################################
+# FILE: 12_DOTNET_MIGRATION_PLAN.md
+################################################################################
+
+# 12 — .NET Migration Plan
+
+## Target architecture
+
+```
+SmartPos.sln
+├─ SmartPos.UI (WPF, net48, x86)
+│   ├─ Views/ (windows + pages), ViewModels/, Controls/, Resources/ (RTL styles, fonts)
+│   └─ Printing/ (receipt + report rendering)
+├─ SmartPos.Application — use-case services (SaleService, ReturnService, PurchaseService,
+│    PaymentService, CashSessionService, InventoryService, AuthService, SettingsService,
+│    ReportService, BackupService, NotificationService) — mirrors electron/handlers 1:1
+├─ SmartPos.Domain — entities, enums (Arabic-valued string constants), validation, RBAC rules
+├─ SmartPos.Infrastructure — SQLite (System.Data.SQLite), schema+migrations ported from
+│    database.js, repositories/Dapper-or-raw-ADO, file backup, logging
+└─ SmartPos.Tests — xUnit/MSTest: business rules, pricing math, RBAC, DB integration
+```
+
+Single process — all Electron IPC replaced by direct service calls on UI thread marshaling; DB writes on background thread with results marshaled back via Dispatcher to keep UI responsive.
+
+## Module mapping
+
+| Source | Destination |
+|---|---|
+| `handlers/invoices.js` | `SaleService` + `InvoiceRepository` (FEAT-010..021) |
+| `handlers/returns.js` | `ReturnService` (FEAT-025..027) |
+| `handlers/purchases.js` / `suppliers.js` | `PurchaseService`, `SupplierService` |
+| `handlers/customers.js` / `payments.js` | `CustomerService`, `PaymentService` |
+| `handlers/products.js` / `categories.js` / `inventory.js` | `InventoryService`, `CatalogService` |
+| `handlers/cashSessions.js` / `expenses.js` | `CashSessionService`, `ExpenseService` |
+| `handlers/reports.js` | `ReportService` |
+| `handlers/auth.js` / `users.js` | `AuthService`, `UserService` + service-layer permission enforcement (hardening) |
+| `handlers/settings.js` / `audit.js` / notifications / backup | `SettingsService`, `AuditService`, `NotificationService`, `BackupService` |
+| `main.js` backup scheduler | `BackupScheduler` (System.Threading.Timer) |
+| `POSPage.tsx` | `PosView` + `PosViewModel` — biggest UI effort |
+| `window.print()` | `ReceiptPrinter` (PrintDocument, 58/80mm) + report print visuals |
+
+## Data compatibility decision
+
+**Reuse the exact schema and SQLite file format** so existing user databases open directly. Port migrations 1–7 as idempotent schema-ensuring code. Keep Arabic enum strings byte-identical. Verify PBKDF2 compatibility on first login test.
+
+## Implementation phases (vertical slices, each ending build-and-test)
+
+1. **Foundation** — solution, x86 net48, System.Data.SQLite spike on target OS matrix, schema init, PBKDF2 auth, login window, shell navigation with RBAC sidebar.
+2. **POS slice** — the crown jewel: catalog display, cart math, checkout transaction, receipt print, shortcuts F2/F4/F9/F10/F12, cash session awareness.
+3. **Inventory slice** — products/categories CRUD, stock ledger, adjustments, low-stock/expiry, notifications.
+4. **Sales docs slice** — invoice list/void/delete, suspended invoices, returns workflow.
+5. **Purchasing slice** — suppliers, purchases, stock-in, supplier payments.
+6. **Customers & credit slice** — CRUD, debt ledger, collections, loyalty.
+7. **Cash sessions & expenses slice**.
+8. **Reports & dashboard slice** — KPIs, charts (OxyPlot), print.
+9. **System slice** — settings tabs, users management, audit view, backup manual+auto+scheduler.
+10. **Packaging** — Inno Setup/NSIS installer with net48 detection, x86 release, compatibility matrix testing.
+
+## Risks (ranked)
+
+1. **POS fidelity** — 1748 lines of dense client logic; mitigated by line-by-line port map in traceability CSV.
+2. **Receipt printing on thermal printers** — original punts to browser print; port must render properly. Needs user's printer model (open question).
+3. **Win7 testing** — needs a real Win7 SP1 VM; cannot verify on Linux dev machine.
+4. **Totals double-counting between item tax and invoice tax** — ambiguity in original math; must pin down with test cases before porting (open question).
+5. **Orphaned CashSessionPage** — discover where session open/close actually lives in UI at runtime.
+
+## Acceptance criteria (global)
+
+- Every FEAT row in FEATURE_TRACEABILITY.csv marked Passed with evidence.
+- Existing Electron-created database opens and all records render identically.
+- Sale/void/return/purchase/payment transactions are atomic and produce identical DB rows as the original given the same inputs.
+- x86 binary launches on Win7 SP1 x86 (with net48 installed), Win10, Win11.
+- Installer detects/installs net48, does not wipe data on uninstall.
+
+
+################################################################################
+# FILE: FEATURE_TRACEABILITY.csv
+################################################################################
+
+feature_id,feature_name,entry_point,source_files,key_symbols,evidence_status,dotnet_destination,test_id
+FEAT-001,Login,/login,handlers/auth.js;pages/LoginPage.tsx,auth:login,Verified,AuthService+LoginView,T-001
+FEAT-002,Forced password change,/login,LoginPage.tsx;auth.js,forcePasswordChange,Verified,AuthService,T-002
+FEAT-003,Logout,Header menu,auth.js,auth:logout,Verified,AuthService,T-003
+FEAT-004,User management,/users,handlers/users.js;pages/UsersPage.tsx,users:*,Verified,UserService+UsersView,T-004
+FEAT-005,RBAC UI filtering,global,Sidebar.tsx;usePermissions.tsx;PermissionRouteGuard.tsx,hasPermission,Verified,PermissionService (service-layer enforced),T-005
+FEAT-010,POS product search+grid,/pos,pages/POSPage.tsx;handlers/products.js,products:search/getByBarcode,Verified,PosView+CatalogService,T-010
+FEAT-011,Cart lines+item discounts,/pos,POSPage.tsx,updateItemDiscount,Verified,PosViewModel,T-011
+FEAT-012,Totals chain+invoice discount,/pos,POSPage.tsx,cart memo calc,Verified,SaleCalculator (domain),T-012
+FEAT-013,Cash/credit payment,/pos,POSPage.tsx;invoices.js,invoices:create,Verified,SaleService,T-013
+FEAT-014,Loyalty earn/redeem,/pos,POSPage.tsx;invoices.js,points logic,Verified,LoyaltyService,T-014
+FEAT-015,Suspended invoices,/pos,POSPage.tsx;invoices.js,invoices:suspend/resumeSuspended,Verified,SaleService,T-015
+FEAT-016,Checkout+print receipt,/pos,POSPage.tsx,completeSale/completeSaleAndPrint,Verified,ReceiptPrinter,T-016
+FEAT-017,Keyboard shortcuts F2/F4/F9/F10/F12,/pos,POSPage.tsx;useKeyboard.ts,handleKeyPress,Verified,PosView key bindings,T-017
+FEAT-018,Invoice numbering F-001,invoices.js,getNextNumber,Verified,InvoiceRepository,T-018
+FEAT-019,Void invoice,invoices.js,invoices:void,Verified,SaleService.Void,T-019
+FEAT-020,Hard delete invoice,invoices.js,invoices:delete,Verified,SaleService.Delete,T-020
+FEAT-021,Invoice list+filters,invoices.js,invoices:getAll,Verified,InvoiceRepository,T-021
+FEAT-025,Create return,/returns,handlers/returns.js,returns:create,Verified,ReturnService,T-025
+FEAT-026,Return stock/debt/session effects,returns.js,returns:create txn,Verified,ReturnService,T-026
+FEAT-027,Delete return reversal,returns.js,returns:delete,Verified,ReturnService,T-027
+FEAT-030,Purchase invoice create,/purchases,handlers/purchases.js,purchases:create,Verified,PurchaseService,T-030
+FEAT-031,Purchase stock-in+cost update,purchases.js,purchases:create items loop,Verified,PurchaseService,T-031
+FEAT-032,Purchase delete (no reversal),purchases.js,purchases:delete,Verified,PurchaseService,T-032
+FEAT-033,Supplier CRUD,/suppliers,handlers/suppliers.js,suppliers:*,Verified,SupplierService,T-033
+FEAT-034,Supplier payment,payments.js,payments:create سداد,Verified,PaymentService,T-034
+FEAT-040,Customer CRUD,/customers,handlers/customers.js,customers:*,Verified,CustomerService,T-040
+FEAT-041,Debtors+debt history,customers.js,getDebtors/getDebtHistory,Verified,CustomerService,T-041
+FEAT-042,Debt collection,payments.js,payments:create تحصيل,Verified,PaymentService,T-042
+FEAT-043,Credit sale balance effects,invoices.js,credit block,Verified,SaleService,T-043
+FEAT-044,Customer segmentation,components/CustomerSegmentation.tsx,-,Partially Verified,CustomersView,T-044
+FEAT-050,Product CRUD,/inventory,handlers/products.js,products:create/update,Verified,CatalogService,T-050
+FEAT-051,Product soft delete,products.js,products:delete,Verified,CatalogService,T-051
+FEAT-052,Manual stock update,products.js,products:updateStock,Verified,InventoryService,T-052
+FEAT-053,Inventory adjustment,inventory.js,inventory:createAdjustment,Verified,InventoryService,T-053
+FEAT-054,Stock movement ledger,inventory.js,inventory:getStockMovements,Verified,InventoryService,T-054
+FEAT-055,Low stock+expiry views,database.js,v_low_stock/v_expiring_soon,Verified,ReportService,T-055
+FEAT-056,Low stock notification,invoices.js;products.js,notification insert,Verified,NotificationService,T-056
+FEAT-057,Category CRUD,categories.js,categories:*,Verified,CatalogService,T-057
+FEAT-060,Open cash session,cashSessions.js,cashSessions:open,Verified,CashSessionService,T-060
+FEAT-061,Close cash session+variance,CashSessionPage.tsx;cashSessions.js,cashSessions:close,Partially Verified,CashSessionService,T-061
+FEAT-062,Session detail+history,cashSessions.js,cashSessions:getById,Verified,CashSessionService,T-062
+FEAT-063,Expected balance maintenance,all handlers,session updates,Verified,CashSessionService,T-063
+FEAT-065,Expense CRUD,/expenses,handlers/expenses.js,expenses:*,Verified,ExpenseService,T-065
+FEAT-066,Expense categories,expenses.js,createCategory,Verified,ExpenseService,T-066
+FEAT-070,Dashboard KPIs,/dashboard,handlers/reports.js,getDashboardStats,Verified,DashboardView+ReportService,T-070
+FEAT-071,Sales/products/customers/suppliers/expenses/profit reports,/reports,reports.js,reports:*,Verified,ReportService,T-071
+FEAT-072,Reports tabs+print,/reports,pages/ReportsPage.tsx,activeTab,Partially Verified,ReportsView,T-072
+FEAT-075,Notifications center,/notifications,handlers/audit.js;NotificationsPage.tsx,notifications:*,Verified,NotificationService,T-075
+FEAT-076,Audit log viewer,audit.js,audit:getAll,Verified,AuditService,T-076
+FEAT-077,Settings tabs,/settings,handlers/settings.js;pages/SettingsPage.tsx,settings:get/update,Verified,SettingsService+SettingsView,T-077
+FEAT-078,Manual backup,/settings,audit.js,backup:create,Verified,BackupService,T-078
+FEAT-079,Automatic backup scheduler,main.js,setupAutoBackup,Verified,BackupScheduler,T-079
+FEAT-080,Backup restore disabled,audit.js,backup:restore,Verified,BackupService (decide: implement or keep manual),T-080
+FEAT-081,Backup folder picker,audit.js,backup:selectFolder,Verified,SettingsView FolderBrowserDialog,T-081
+FEAT-082,RTL Arabic dark theme,global,src/styles/theme.css,-,Verified,WPF ResourceDictionaries+FlowDirection,T-082
+
+
+################################################################################
+# FILE: OPEN_QUESTIONS_AND_ASSUMPTIONS.md
+################################################################################
+
+# Open Questions and Assumptions
+
+## Open questions (need user input or runtime observation)
+
+1. **Receipt printer**: which printer model/paper width is used in production? Original uses browser `window.print()`; the port needs a real print path. Evidence needed: printer model, sample printed receipt photo.
+2. ~~CashSessionPage orphaned~~ **RESOLVED statically — significant finding**: `cashSessions.open`/`close` IPC handlers are **never invoked from any UI code**. `CashSessionPage.tsx` exists but is not routed; `NotificationBell`/`NotificationsPage` navigate to `/cash-session` which is **not a registered route** (dead link). Only `cashSessions.getCurrent` is read. Conclusion: the entire cash-register open/close workflow is dormant in the current build — all session totals stay 0 and invoices record null session ids unless the page is manually wired. The .NET port must implement this feature properly (it is specced and backend-complete).
+3. ~~Tax double-counting~~ **RESOLVED statically**: invoice total uses invoice-level tax only (beforeTax × rate); per-line tax is display-only and stored per line. Small rounding divergence possible between Σ line totals and invoice total. `tax_inclusive` is read but never applied — dead setting.
+4. **`tax_inclusive` behavior**: flag exists but inclusive extraction math was not located in scanned POS code. Unknown.
+5. **Payment methods beyond cash/credit**: POS header comments mention شبكة/فودافون/انستاباي but code only implements cash/credit (`PaymentMethod = 'cash' | 'credit'`). Confirm not needed.
+6. ~~Loyalty earn~~ **RESOLVED**: per line `floor(item_total / 100)` — 1 point per full 100 EGP, `points_per_pound` setting unused in formula.
+7. **Database path on real installs**: `%LOCALAPPDATA%\smartpos\smartpos.db` — matches `مكان الداتا.txt`? confirm production path with user.
+8. **Backup restore**: user workflow today is manual file replacement — acceptable to keep, or should port implement real restore? Recommend implementing.
+9. **Multi-user concurrency**: single-machine single-window assumed — confirm no multi-terminal requirement.
+10. **Barcode scanners/weights**: any USB scanner (HID keyboard wedge assumed) or scale integration? Unknown.
+
+## Assumptions (recorded per skill rules)
+
+| # | Assumption | Impact if wrong | Test to validate |
+|---|---|---|---|
+| A1 | Single-user, single-terminal desktop app | Architecture simplification invalid | user interview |
+| A2 | Arabic UI only; i18n libs unused | extra resx work wasted | grep shows no i18next usage in pages — verified statically, low risk |
+| A3 | Windows printer via standard driver, 80mm default | receipt layout rework | test print on target hardware |
+| A4 | Existing DB must be opened in place (same file, same schema) | migration tooling needed otherwise | open copy of production DB with ported app |
+| A5 | `admin123` forced-change is active in production | security posture differs | query production DB `must_change_password` |
+
+## Missing evidence
+
+- No runtime observation performed (no Windows machine in analysis environment).
+- Secondary pages (Purchases/Reports/Customers internals) scanned structurally, not line-by-line — visual details partially verified.
+- `docs.md` / `docs2.md` (88–98 KB) exist in repo — appear to be prior documentation; not yet mined for behavioral spec. Should be reviewed in implementation phase.
