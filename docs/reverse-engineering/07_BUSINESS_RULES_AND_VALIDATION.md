@@ -4,7 +4,7 @@
 
 - Line: `item_subtotal = qty × unit_price`; `item_discount_amount = item_subtotal × pct / 100` (pct clamped 0–100); tax per item when enabled; `item_total = after_discount + item_tax`.
 - Invoice: `invoice_discount_amount = (subtotal − Σitem_discounts) × invoicePct/100`; `beforeTax = subtotal − Σitem_discounts − invoice_discount`; `tax_amount = beforeTax × tax_rate/100` when `tax_enabled`; `total = beforeTax + tax − points_discount`.
-- Tax may be inclusive per settings (`tax_inclusive`) — flag exists in settings and per-product override; exact inclusive math in UI needs runtime verification.
+- Tax: computed twice in parallel — per line (`item_tax_amount` inside `item_total` for display/loyalty) and once at invoice level (`cart.tax_amount` = beforeTax × rate, the value persisted on the invoice). The persisted invoice total = beforeTax + invoice-level tax − points_discount, so line-level tax amounts are informational/rounding-divergent; `tax_inclusive` flag is read but no inclusive extraction math exists — flag effectively unused.
 - Per-user max discount: `max_discount_pct` (cashier default 10, admin/manager 100) — enforced in UI permission layer.
 - Customer-specific `allowed_discount_pct` exists in schema.
 
@@ -17,14 +17,14 @@
 
 ## Loyalty
 
-- Earn: `points_earned` computed in UI (points_per_pound × total, verify rounding); stored per invoice.
+- Earn: **per line** `item_loyalty_points = floor(item_total / 100)` (POSPage.tsx `recalculateCartItem`) — hardcoded 1 point per full 100 EGP of the line total, independent of `points_per_pound` setting (setting exists but is not used in this formula). Invoice `points_earned` = Σ line points.
 - Redeem: minimum `min_redeem_points` (default 100); discount = points × `pound_per_point` (default 0.1).
 - Balances tracked with before/after snapshots in `loyalty_transactions`.
 
 ## Stock rules
 
 - Services (`is_service=1`) never generate stock movements.
-- Negative stock is allowed (no block on overselling) — verified: deduction is unconditional.
+- UI blocks overselling: cannot add/increase qty beyond `product.stock` (warning toast). Backend does **not** enforce it — direct IPC call can drive stock negative.
 - Low stock notification when `0 ≤ stock ≤ stock_alert` after a sale or manual update.
 - Returns validate cumulative returned qty per product ≤ original invoice qty.
 - Void restores full quantities; purchase delete does **not** reverse stock (asymmetry — existing behavior).

@@ -71,3 +71,70 @@ sequenceDiagram
 `React view → component event → window.electronAPI.X.y() → ipcRenderer.invoke('X:y') → handler in electron/handlers → better-sqlite3 (transaction) → result → React state refresh via ShopContext loaders → visible UI update`.
 
 There are no push events main→renderer; renderer re-fetches after mutations. No websockets, no network calls, no external services — fully offline.
+
+## Mermaid — startup and shutdown
+
+```mermaid
+flowchart TD
+  A[app.whenReady] --> B[compute dbPath %LOCALAPPDATA%/smartpos/smartpos.db]
+  B --> C[initDatabase: mkdir, open better-sqlite3, pragmas WAL/FK/UTF8/busy_timeout]
+  C --> D[ensureShopSettingsColumns: backward-compat ALTERs]
+  D --> E[createSchema: CREATE TABLE IF NOT EXISTS x17 + views + trigger]
+  E --> F[runMigrations 2..7, tracked in schema_version]
+  F --> G[seedData: admin user + category + expense cats, only if no admin]
+  G --> H[registerAllHandlers: 17 modules ~90 ipcMain.handle]
+  H --> I[setupAutoBackup: setInterval 1h + setTimeout 30s]
+  I --> J[createWindow 1400x900, preload, contextIsolation]
+  J --> K{isDev?}
+  K -->|dev| L[loadURL localhost:3000 + devtools]
+  K -->|prod| M[loadFile dist/index.html]
+  L --> N[ready-to-show -> show]
+  M --> N
+  X[window-all-closed] --> Y[db.close + app.quit]
+  ERR[any startup error] --> Z[dialog.showErrorBox Arabic + app.quit]
+```
+
+## Mermaid — IPC structure
+
+```mermaid
+flowchart LR
+  subgraph Renderer
+    P[POSPage/...] --> CTX[ShopContext loaders]
+    P --> API[api/index.ts typed wrapper]
+    CTX --> API
+    API --> PRE[window.electronAPI - preload contextBridge]
+  end
+  subgraph Main
+    PRE -->|invoke 'domain:method'| HND[handlers/*.js]
+    HND -->|validation Arabic errors| TXN[db.transaction]
+    TXN --> DB[(SQLite WAL)]
+    HND -->|throw Error| PRE
+  end
+  HND -->|result object| PRE --> P
+  P -->|reload affected collections| CTX
+```
+
+## Mermaid — data flow & persistence (sale example)
+
+```mermaid
+flowchart TD
+  UI[Cashier input: scan/click/qty/discount] --> STATE[React cart state - client-side calc]
+  STATE --> CALC[calculateCart: subtotal, item discounts, invoice discount, tax, points, total]
+  CALC --> PAY{payment method}
+  PAY -->|cash| V1[paid >= total? change calc]
+  PAY -->|credit| V2[customer required, paid < total]
+  V1 --> CALL[api.invoices.create payload]
+  V2 --> CALL
+  CALL --> TRX[(SQLite transaction)]
+  TRX --> R1[invoices row F-xxx]
+  TRX --> R2[invoice_items rows]
+  TRX --> R3[products.stock -= qty]
+  TRX --> R4[stock_movements rows]
+  TRX --> R5[customers balances/loyalty]
+  TRX --> R6[cash_sessions totals]
+  TRX --> R7[audit_log row]
+  TRX --> R8[notifications if low stock]
+  TRX --> RESP[saved invoice]
+  RESP --> UI2[receipt modal + optional print]
+  RESP --> REFRESH[loadProducts + dashboard stats reload]
+```

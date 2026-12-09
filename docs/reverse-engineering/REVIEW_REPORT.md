@@ -9,7 +9,7 @@
 
 ## Critical unknowns / blockers
 
-1. CashSessionPage exists but is **not routed** — where open/close drawer lives in practice (needs runtime observation or user answer).
+1. ~~CashSessionPage routing~~ RESOLVED: cash-session open/close UI is entirely dormant — no UI invokes `cashSessions.open/close`; `/cash-session` links are dead routes. The backend is complete; the port must implement the full feature.
 2. Tax math: item-level vs invoice-level interaction and `tax_inclusive` extraction — must be pinned before porting the sale calculator.
 3. Receipt printing hardware/path — original just calls `window.print()`.
 4. No Windows machine was available for runtime observation; all evidence is static.
