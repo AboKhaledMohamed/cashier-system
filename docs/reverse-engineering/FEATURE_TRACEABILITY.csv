@@ -1,0 +1,56 @@
+feature_id,feature_name,entry_point,source_files,key_symbols,evidence_status,dotnet_destination,test_id
+FEAT-001,Login,/login,handlers/auth.js;pages/LoginPage.tsx,auth:login,Verified,AuthService+LoginView,T-001
+FEAT-002,Forced password change,/login,LoginPage.tsx;auth.js,forcePasswordChange,Verified,AuthService,T-002
+FEAT-003,Logout,Header menu,auth.js,auth:logout,Verified,AuthService,T-003
+FEAT-004,User management,/users,handlers/users.js;pages/UsersPage.tsx,users:*,Verified,UserService+UsersView,T-004
+FEAT-005,RBAC UI filtering,global,Sidebar.tsx;usePermissions.tsx;PermissionRouteGuard.tsx,hasPermission,Verified,PermissionService (service-layer enforced),T-005
+FEAT-010,POS product search+grid,/pos,pages/POSPage.tsx;handlers/products.js,products:search/getByBarcode,Verified,PosView+CatalogService,T-010
+FEAT-011,Cart lines+item discounts,/pos,POSPage.tsx,updateItemDiscount,Verified,PosViewModel,T-011
+FEAT-012,Totals chain+invoice discount,/pos,POSPage.tsx,cart memo calc,Verified,SaleCalculator (domain),T-012
+FEAT-013,Cash/credit payment,/pos,POSPage.tsx;invoices.js,invoices:create,Verified,SaleService,T-013
+FEAT-014,Loyalty earn/redeem,/pos,POSPage.tsx;invoices.js,points logic,Verified,LoyaltyService,T-014
+FEAT-015,Suspended invoices,/pos,POSPage.tsx;invoices.js,invoices:suspend/resumeSuspended,Verified,SaleService,T-015
+FEAT-016,Checkout+print receipt,/pos,POSPage.tsx,completeSale/completeSaleAndPrint,Verified,ReceiptPrinter,T-016
+FEAT-017,Keyboard shortcuts F2/F4/F9/F10/F12,/pos,POSPage.tsx;useKeyboard.ts,handleKeyPress,Verified,PosView key bindings,T-017
+FEAT-018,Invoice numbering F-001,invoices.js,getNextNumber,Verified,InvoiceRepository,T-018
+FEAT-019,Void invoice,invoices.js,invoices:void,Verified,SaleService.Void,T-019
+FEAT-020,Hard delete invoice,invoices.js,invoices:delete,Verified,SaleService.Delete,T-020
+FEAT-021,Invoice list+filters,invoices.js,invoices:getAll,Verified,InvoiceRepository,T-021
+FEAT-025,Create return,/returns,handlers/returns.js,returns:create,Verified,ReturnService,T-025
+FEAT-026,Return stock/debt/session effects,returns.js,returns:create txn,Verified,ReturnService,T-026
+FEAT-027,Delete return reversal,returns.js,returns:delete,Verified,ReturnService,T-027
+FEAT-030,Purchase invoice create,/purchases,handlers/purchases.js,purchases:create,Verified,PurchaseService,T-030
+FEAT-031,Purchase stock-in+cost update,purchases.js,purchases:create items loop,Verified,PurchaseService,T-031
+FEAT-032,Purchase delete (no reversal),purchases.js,purchases:delete,Verified,PurchaseService,T-032
+FEAT-033,Supplier CRUD,/suppliers,handlers/suppliers.js,suppliers:*,Verified,SupplierService,T-033
+FEAT-034,Supplier payment,payments.js,payments:create سداد,Verified,PaymentService,T-034
+FEAT-040,Customer CRUD,/customers,handlers/customers.js,customers:*,Verified,CustomerService,T-040
+FEAT-041,Debtors+debt history,customers.js,getDebtors/getDebtHistory,Verified,CustomerService,T-041
+FEAT-042,Debt collection,payments.js,payments:create تحصيل,Verified,PaymentService,T-042
+FEAT-043,Credit sale balance effects,invoices.js,credit block,Verified,SaleService,T-043
+FEAT-044,Customer segmentation,components/CustomerSegmentation.tsx,-,Partially Verified,CustomersView,T-044
+FEAT-050,Product CRUD,/inventory,handlers/products.js,products:create/update,Verified,CatalogService,T-050
+FEAT-051,Product soft delete,products.js,products:delete,Verified,CatalogService,T-051
+FEAT-052,Manual stock update,products.js,products:updateStock,Verified,InventoryService,T-052
+FEAT-053,Inventory adjustment,inventory.js,inventory:createAdjustment,Verified,InventoryService,T-053
+FEAT-054,Stock movement ledger,inventory.js,inventory:getStockMovements,Verified,InventoryService,T-054
+FEAT-055,Low stock+expiry views,database.js,v_low_stock/v_expiring_soon,Verified,ReportService,T-055
+FEAT-056,Low stock notification,invoices.js;products.js,notification insert,Verified,NotificationService,T-056
+FEAT-057,Category CRUD,categories.js,categories:*,Verified,CatalogService,T-057
+FEAT-060,Open cash session,cashSessions.js,cashSessions:open,Verified,CashSessionService,T-060
+FEAT-061,Close cash session+variance,CashSessionPage.tsx;cashSessions.js,cashSessions:close,Partially Verified,CashSessionService,T-061
+FEAT-062,Session detail+history,cashSessions.js,cashSessions:getById,Verified,CashSessionService,T-062
+FEAT-063,Expected balance maintenance,all handlers,session updates,Verified,CashSessionService,T-063
+FEAT-065,Expense CRUD,/expenses,handlers/expenses.js,expenses:*,Verified,ExpenseService,T-065
+FEAT-066,Expense categories,expenses.js,createCategory,Verified,ExpenseService,T-066
+FEAT-070,Dashboard KPIs,/dashboard,handlers/reports.js,getDashboardStats,Verified,DashboardView+ReportService,T-070
+FEAT-071,Sales/products/customers/suppliers/expenses/profit reports,/reports,reports.js,reports:*,Verified,ReportService,T-071
+FEAT-072,Reports tabs+print,/reports,pages/ReportsPage.tsx,activeTab,Partially Verified,ReportsView,T-072
+FEAT-075,Notifications center,/notifications,handlers/audit.js;NotificationsPage.tsx,notifications:*,Verified,NotificationService,T-075
+FEAT-076,Audit log viewer,audit.js,audit:getAll,Verified,AuditService,T-076
+FEAT-077,Settings tabs,/settings,handlers/settings.js;pages/SettingsPage.tsx,settings:get/update,Verified,SettingsService+SettingsView,T-077
+FEAT-078,Manual backup,/settings,audit.js,backup:create,Verified,BackupService,T-078
+FEAT-079,Automatic backup scheduler,main.js,setupAutoBackup,Verified,BackupScheduler,T-079
+FEAT-080,Backup restore disabled,audit.js,backup:restore,Verified,BackupService (decide: implement or keep manual),T-080
+FEAT-081,Backup folder picker,audit.js,backup:selectFolder,Verified,SettingsView FolderBrowserDialog,T-081
+FEAT-082,RTL Arabic dark theme,global,src/styles/theme.css,-,Verified,WPF ResourceDictionaries+FlowDirection,T-082
